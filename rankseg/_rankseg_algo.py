@@ -570,7 +570,7 @@ def rankseg_rma(
             raise ValueError("Dinkelbach requires metric='dice' and smooth=0")
         if not probs.is_cuda:
             raise ValueError("Dinkelbach requires a CUDA tensor")
-        from ._device_screening import _decode_dinkelbach
+        from ._dinkelbach import _decode_dinkelbach
 
         return _decode_dinkelbach(
             probs, output_mode, pruning_prob, unassigned_policy, void_index, return_iterations

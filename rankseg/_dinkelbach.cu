@@ -410,10 +410,10 @@ at::Tensor decode(const at::Tensor& x, double prune, bool multi, bool use_void, 
 }
 }  // namespace
 
-TORCH_LIBRARY(rankseg_cuda, m) {
+TORCH_LIBRARY(rankseg_dinkelbach, m) {
     m.def(
         "decode(Tensor x, float prune, bool multi, bool use_void, int void_label, "
         "Tensor(a!)? counts=None) -> "
         "Tensor");
 }
-TORCH_LIBRARY_IMPL(rankseg_cuda, CUDA, m) { m.impl("decode", &decode); }
+TORCH_LIBRARY_IMPL(rankseg_dinkelbach, CUDA, m) { m.impl("decode", &decode); }

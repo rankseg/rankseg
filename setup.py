@@ -59,7 +59,7 @@ setup(
     long_description=long_description,
     long_description_content_type="text/markdown",
     packages=find_packages(include=["rankseg", "rankseg.*"]),
-    package_data={"rankseg": ["screening.cu"]},
+    package_data={"rankseg": ["_dinkelbach.cu"]},
     install_requires=["torch>=2.0.0", "scipy", "numpy"],
     extras_require={
         # Optional fused screening kernels on the platform validated for this

@@ -1,4 +1,4 @@
-"""Optional CUDA C++ implementation of the fixed-bound RankDice-RMA decoder."""
+"""Optional CUDA C++ implementation of Dinkelbach iterations for Dice-RMA."""
 
 from functools import lru_cache
 from pathlib import Path
@@ -10,9 +10,13 @@ import torch
 def _load_cuda():
     from torch.utils.cpp_extension import load
 
-    load(name="rankseg_device_screening", sources=[str(Path(__file__).with_name("screening.cu"))],
-         extra_cuda_cflags=["-O3", "-lineinfo"], is_python_module=False)
-    return torch.ops.rankseg_cuda.decode
+    load(
+        name="rankseg_dinkelbach",
+        sources=[str(Path(__file__).with_name("_dinkelbach.cu"))],
+        extra_cuda_cflags=["-O3", "-lineinfo"],
+        is_python_module=False,
+    )
+    return torch.ops.rankseg_dinkelbach.decode
 
 
 def _decode_dinkelbach(probs, output_mode, pruning_prob, unassigned_policy, void_index, return_iterations):

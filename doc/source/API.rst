@@ -337,6 +337,64 @@ already resident. Probability generation and warm-up are excluded. Synthetic
 pixel certificates in isolation. This is not a clinical/model-accuracy study.
 
 
+Cooperative Dinkelbach decoding on CUDA
+---------------------------------------
+
+For RMA Dice with ``smooth=0``, set ``dinkelbach=True`` and leave
+``safe_screening=False``. The default is ``dinkelbach=False``.
+The functional interface and ``RankSEG`` also accept this flag.
+
+.. code-block:: python
+
+    import torch
+    from rankseg import rankseg_rma
+
+    p = torch.rand(2, 3, 1024, 1024, device="cuda")
+    labels = rankseg_rma(p, dinkelbach=True)
+    masks = rankseg_rma(p, dinkelbach=True, output_mode="multilabel")
+
+This path requires a GPU with cooperative launch support, CUDA-enabled PyTorch,
+a compatible CUDA toolkit (including nvcc and CUB), Ninja and a host C++
+compiler. PyTorch builds and caches the extension on first use. Warm up on
+the target device before timing or capturing a CUDA graph.
+
+For each class retained by pruning, start at the SafeTI lower bound and
+iterate with :math:`\mu = \sum_i p_i`:
+
+.. math::
+
+    S_k = \{i : p_i > t_k\}, \qquad
+    t_{k+1} = \frac{\sum_{i \in S_k} p_i}{\mu + 1 + |S_k|}.
+
+Each update takes half the Dice-RMA score of the selected mask. In exact
+arithmetic the threshold increases until the selected set stabilizes at an
+optimum. The GPU also stops if rounding prevents further increases. A
+cooperative grid reduces probabilities and counts, then updates thresholds
+without a host convergence check. Multiclass output uses the existing
+assignment rule after solving the independent class problems.
+
+By default, classes with maximum probability at most 0.5 are skipped.
+Set ``pruning_prob=0`` to process every nonzero class. Half and bfloat16
+inputs are promoted to float32. Noncontiguous inputs may require a copy.
+
+Two options are available directly on ``rankseg_rma``:
+
+* ``check_values=True`` checks that probabilities are finite and in [0, 1].
+  For prevalidated inputs, ``check_values=False`` skips the host synchronization
+  for this check. Use this setting during CUDA graph capture.
+* ``return_iterations=True`` returns the output and a CUDA int32 tensor of
+  shape ``(batch, classes)`` counting threshold scans. Initial statistics
+  and mask reconstruction are excluded. Pruned classes and classes solved
+  by the initial statistics report zero.
+
+From a repository checkout, compare SafeTI and Dinkelbach with input
+validation enabled for both:
+
+.. code-block:: bash
+
+    python -m scripts.benchmark_dinkelbach
+
+
 Distribution Interface
 ======================
 

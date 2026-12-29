@@ -1,11 +1,12 @@
 """Check the opt-in CUDA C++ path independently of Triton."""
+
 import pytest
 import torch
 
 from rankseg import RankSEG, rankseg_rma
 from rankseg.functional import rankseg
 
-pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+requires_cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 
 
 def decode(p, *, output_mode="multilabel", **kwargs):
@@ -20,12 +21,13 @@ def assert_optimal(p, mask, prune=0):
     prefix = x.sort(descending=True).values.cumsum(-1)
     k = torch.arange(1, dim + 1, device=x.device)
     optimum = (2 * prefix / (mu[..., None] + k + 1)).amax(-1)
-    optimum = torch.where(x.amax(-1) > prune, optimum, 0.)
+    optimum = torch.where(x.amax(-1) > prune, optimum, 0.0)
     torch.testing.assert_close(actual, optimum, rtol=0, atol=1e-11)
 
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
 @pytest.mark.parametrize("dim", [1, 31, 1024, 1025, 8193, 65537, 1_048_576])
+@requires_cuda
 def test_full_sort_objective(dtype, dim):
     g = torch.Generator(device="cuda").manual_seed(3401)
     p = torch.rand((1, 5, dim), device="cuda", dtype=dtype, generator=g)
@@ -39,9 +41,15 @@ def test_full_sort_objective(dtype, dim):
 
 
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32, torch.float64])
+@requires_cuda
 def test_exhaustive_small(dtype):
-    p = torch.tensor([[0, 0, 0, 0], [1, 0.5, 0.25, 0.1], [0.1, 0.3, 0.3, 0.4],
-                      [0.7, 0.7, 0.7, 0.7]], dtype=dtype, device="cuda").view(4, 1, 2, 2).transpose(2, 3)
+    p = (
+        torch.tensor(
+            [[0, 0, 0, 0], [1, 0.5, 0.25, 0.1], [0.1, 0.3, 0.3, 0.4], [0.7, 0.7, 0.7, 0.7]], dtype=dtype, device="cuda"
+        )
+        .view(4, 1, 2, 2)
+        .transpose(2, 3)
+    )
     mask = decode(p, pruning_prob=0)
     assert mask.shape == p.shape
     x = p.double().flatten(2).cpu()
@@ -54,15 +62,22 @@ def test_exhaustive_small(dtype):
 
 
 @pytest.mark.parametrize("policy", ["max_score", "void"])
+@requires_cuda
 def test_multiclass_and_pruning(policy):
-    p = torch.tensor([[[0.9, 0.8, 0.1, 0], [0.7, 0, 0.8, 0], [0.3, 0.3, 0.4, 0.4]],
-                      [[0.2, 0.1, 0.3, 0], [0.1, 0.4, 0.1, 0], [0.1, 0.1, 0.2, 0]]], device="cuda")
+    p = torch.tensor(
+        [
+            [[0.9, 0.8, 0.1, 0], [0.7, 0, 0.8, 0], [0.3, 0.3, 0.4, 0.4]],
+            [[0.2, 0.1, 0.3, 0], [0.1, 0.4, 0.1, 0], [0.1, 0.1, 0.2, 0]],
+        ],
+        device="cuda",
+    )
     opts = dict(output_mode="multiclass", unassigned_policy=policy)
     assert torch.equal(decode(p, **opts), rankseg_rma(p, **opts))
     assert not decode(p)[1].any()
 
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+@requires_cuda
 def test_multiclass_partial_tile(dtype):
     # Exercise all four offsets per thread, a partial tile and tied classes.
     g = torch.Generator(device="cuda").manual_seed(3401)
@@ -77,6 +92,7 @@ def test_multiclass_partial_tile(dtype):
         assert torch.equal(decode(p, **opts), expected.masked_fill(expected == 1, 0))
 
 
+@requires_cuda
 def test_graph_dynamic_candidate_count():
     stream = torch.cuda.Stream()
     with torch.cuda.stream(stream):
@@ -91,6 +107,7 @@ def test_graph_dynamic_candidate_count():
             assert torch.equal(mask, decode(p))
 
 
+@requires_cuda
 def test_validation():
     with pytest.raises(ValueError, match="finite"):
         decode(torch.full((1, 1, 4), torch.nan, device="cuda"), check_values=True)
@@ -98,6 +115,7 @@ def test_validation():
 
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+@requires_cuda
 def test_threshold_ties_and_concentrated_values(dtype):
     # Selecting 0.75 alone ties with selecting both. At t=0.25 the
     # strict threshold must omit the second key.
@@ -112,6 +130,7 @@ def test_threshold_ties_and_concentrated_values(dtype):
     assert_optimal(p, actual)
 
 
+@requires_cuda
 def test_dinkelbach_dispatch():
     p = torch.rand(2, 3, 1025, device="cuda")
     opts = dict(dinkelbach=True, check_values=False)
@@ -122,18 +141,21 @@ def test_dinkelbach_dispatch():
 
 
 @pytest.mark.parametrize("opts", [{"metric": "iou"}, {"smooth": 1}])
+@requires_cuda
 def test_dinkelbach_rejects_other_objectives(opts):
     with pytest.raises(ValueError, match="Dinkelbach"):
         decode(torch.rand(1, 2, 32, device="cuda"), **opts)
 
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+@requires_cuda
 def test_tiny_probabilities(dtype):
     # Only the larger probability should be selected.
     x = torch.tensor([[[1e-25, 1e-26, 0.0]]], device="cuda", dtype=dtype)
     assert decode(x, pruning_prob=0).tolist() == [[[True, False, False]]]
 
 
+@requires_cuda
 def test_dinkelbach_long_sequence():
     # Successive threshold sets contain 180, 95, 77, 76, 75 elements.
     row = 0.49 * (torch.arange(682, dtype=torch.float64, device="cuda") / 682) ** 7
@@ -145,42 +167,45 @@ def test_dinkelbach_long_sequence():
 
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+@requires_cuda
 def test_dinkelbach_certified_rows_and_pruning(dtype):
-    p = torch.tensor([[[1., 0.8, 0.01, 0.], [0.4, 0.2, 0.3, 0.1], [0.6, 0.45, 0.4, 0.]]],
-                     dtype=dtype, device="cuda")
+    p = torch.tensor([[[1.0, 0.8, 0.01, 0.0], [0.4, 0.2, 0.3, 0.1], [0.6, 0.45, 0.4, 0.0]]], dtype=dtype, device="cuda")
     mask, steps = decode(p, return_iterations=True)
     assert steps.tolist() == [[0, 0, 1]]
     assert mask[0, 0].tolist() == [True, True, False, False]
-    for prune in (0., 0.5, 0.75, 1.):
+    for prune in (0.0, 0.5, 0.75, 1.0):
         assert_optimal(p, decode(p, pruning_prob=prune), prune)
 
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+@requires_cuda
 def test_dinkelbach_exact_tile_sum_and_mixed_paths(dtype):
     # Include a full tile of 1s, tails, powers of two, and a row whose
     # threshold stays too small for the integer accumulator.
     p = torch.ones(3, 1, 2049, device="cuda", dtype=dtype)
     p[0, 0, 1024:] = torch.linspace(0.25, 0.5, 1025, device="cuda", dtype=dtype)
-    p[1, 0] = torch.linspace(0., 0.002, 2049, device="cuda", dtype=dtype)
-    p[2, 0] = torch.linspace(0., 1., 2049, device="cuda", dtype=dtype)
+    p[1, 0] = torch.linspace(0.0, 0.002, 2049, device="cuda", dtype=dtype)
+    p[2, 0] = torch.linspace(0.0, 1.0, 2049, device="cuda", dtype=dtype)
     actual = decode(p, pruning_prob=0)
     assert_optimal(p, actual)
 
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+@requires_cuda
 def test_cooperative_mixed_rows(dtype):
     # More rows than resident blocks, with both early exits and long sequences.
     p = torch.zeros((1, 2049, 682), dtype=dtype, device="cuda")
     p[0, -1] = 0.49 * (torch.arange(682, dtype=dtype, device="cuda") / 682) ** 7
-    p[0, 0, 0] = 1.
+    p[0, 0, 0] = 1.0
     mask, steps = decode(p, pruning_prob=0, return_iterations=True)
     assert steps[0, -1].item() > 3
     assert not steps[0, :-1].any()
     assert_optimal(p, mask)
 
 
+@requires_cuda
 def test_benchmark_scores_whole_images():
-    from scripts.benchmark_device_screening import measure
+    from scripts.benchmark_dinkelbach import measure
 
     # The second scanline has no value above 0.5 but belongs to an active class.
     p = torch.tensor([[[[0.9, 0.0], [0.45, 0.45]]]], device="cuda")
@@ -188,3 +213,35 @@ def test_benchmark_scores_whole_images():
         result = measure(x, "multilabel", repeats=1)
         assert result["fixed_max_gap"] < 1e-7
         assert result["dinkelbach_max_gap"] < 1e-12
+
+
+@pytest.mark.parametrize("entry", [rankseg_rma, rankseg])
+def test_dinkelbach_requires_cuda(entry):
+    with pytest.raises(ValueError, match="CUDA tensor"):
+        entry(torch.rand(1, 2, 8), dinkelbach=True)
+
+
+@pytest.mark.parametrize("kwargs", [{"check_values": False}, {"return_iterations": True}])
+def test_dinkelbach_options_require_explicit_selection(kwargs):
+    with pytest.raises(ValueError, match="dinkelbach"):
+        rankseg_rma(torch.rand(1, 2, 8), **kwargs)
+
+
+@pytest.mark.parametrize("value", [1, 0, "true", None])
+def test_dinkelbach_requires_bool(value):
+    with pytest.raises(TypeError, match="dinkelbach must be a bool"):
+        rankseg_rma(torch.rand(1, 2, 8), dinkelbach=value)
+
+
+@pytest.mark.parametrize("screening", [True, "auto"])
+def test_dinkelbach_rejects_conflicting_screening(screening):
+    with pytest.raises(ValueError, match="safe_screening=False"):
+        rankseg_rma(torch.rand(1, 2, 8), dinkelbach=True, safe_screening=screening)
+
+
+@pytest.mark.parametrize("screening", [False, True, "auto"])
+def test_dinkelbach_false_preserves_dispatch(screening):
+    p = torch.rand(1, 2, 8)
+    expected = rankseg_rma(p, safe_screening=screening)
+    actual = rankseg_rma(p, safe_screening=screening, dinkelbach=False)
+    assert torch.equal(actual, expected)

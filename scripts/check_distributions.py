@@ -31,15 +31,15 @@ def check_package_sources(root, wheel, sdist, prefix):
     """Reject missing, stale, or unexpected package modules in either artifact."""
     sources = {
         source.relative_to(root).as_posix(): source.read_bytes()
-        for source in sorted((root / "rankseg").rglob("*.py"))
+        for source in sorted((root / "rankseg").rglob("*")) if source.suffix in {".py", ".cu"}
     }
-    assert sources, "No RankSEG Python sources found"
+    assert sources, "No RankSEG sources found"
     for artifact, names, read in (
         ("wheel", wheel.namelist(), wheel.read),
         ("sdist", [name.removeprefix(prefix) for name in sdist.getnames()],
          lambda name: sdist.extractfile(prefix + name).read()),
     ):
-        packaged = {name for name in names if name.startswith("rankseg/") and name.endswith(".py")}
+        packaged = {name for name in names if name.startswith("rankseg/") and name.endswith((".py", ".cu"))}
         assert packaged == sources.keys(), (
             f"Package modules differ in {artifact}: "
             f"missing={sorted(sources.keys() - packaged)}, unexpected={sorted(packaged - sources.keys())}"
@@ -88,6 +88,7 @@ def check_distributions(dist_dir):
             root / "pyproject.toml",
             root / ".coveragerc.cpu",
             root / "scripts/benchmark_rma_screening.py",
+            root / "scripts/benchmark_dinkelbach.py",
             root / "scripts/check_distributions.py",
             root / "scripts/smoke_test_distribution.py",
             root / "tests/conftest.py",
