@@ -33,7 +33,7 @@ struct Row {
 };
 using Reduce = cub::BlockReduce<Stats, NT>;
 template <class T, bool certify = false>
-__global__ void statistics(const T* p, int d, int tiles, T high, Stats* partial) {
+__global__ void statistics(const T* p, int d, int tiles, T high, Stats* partial, int* error) {
     int row = blockIdx.x / tiles;
     int start = (blockIdx.x % tiles) * TILE;
     p += int64_t(row) * d;
@@ -43,6 +43,8 @@ __global__ void statistics(const T* p, int d, int tiles, T high, Stats* partial)
     for (int j = 0; j < ITEMS; ++j) {
         int i = start + threadIdx.x + NT * j;
         T x = i < d ? p[i] : T(0);
+        // Valid inputs never contend on the flag. Nonfinite errors take priority.
+        if (error && !(x >= 0 && x <= 1)) atomicMax(error, isfinite(x) ? 1 : 2);
         s.sum += x;
         // When pruning at 0.5, any forced entry already proves activity.
         // Track the greatest remaining key instead to certify sparse rows.
@@ -348,7 +350,7 @@ void launch_cooperative(const T* p, int n, int d, int tiles, Row* rows, Selectio
 }
 
 template <class T>
-at::Tensor launch(const at::Tensor& x, double prune, bool multi, bool use_void, int64_t void_label,
+at::Tensor launch(const at::Tensor& x, double prune, bool multi, bool use_void, int64_t void_label, bool check_values,
                   int* iterations) {
     const int batches = x.size(0), classes = x.size(1), d = x.size(2);
     const int n = batches * classes, tiles = (d - 1) / TILE + 1, blocks = n * tiles;
@@ -361,11 +363,19 @@ at::Tensor launch(const at::Tensor& x, double prune, bool multi, bool use_void, 
     const T* p = x.data_ptr<T>();
     double guard = 32 * std::numeric_limits<T>::epsilon(), high = 0.5 + guard;
     bool certify = prune <= high;
+    at::Tensor status;
+    if (check_values) status = at::zeros({}, x.options().dtype(at::kInt));
+    int* error = check_values ? status.data_ptr<int>() : nullptr;
     if (certify)
-        statistics<T, true><<<blocks, NT, 0, stream>>>(p, d, tiles, T(high), partial);
+        statistics<T, true><<<blocks, NT, 0, stream>>>(p, d, tiles, T(high), partial, error);
     else
-        statistics<<<blocks, NT, 0, stream>>>(p, d, tiles, T(high), partial);
+        statistics<<<blocks, NT, 0, stream>>>(p, d, tiles, T(high), partial, error);
     bounds<<<n, NT, 0, stream>>>(partial, d, tiles, prune, guard, rows, certify);
+    if (check_values) {
+        int code = status.item<int>();
+        TORCH_CHECK_VALUE(code != 2, "probs must contain only finite values");
+        TORCH_CHECK_VALUE(code != 1, "probs must be in the range [0, 1]");
+    }
     static_assert(sizeof(Selection) <= sizeof(Stats));
     launch_cooperative(p, n, d, tiles, rows, reinterpret_cast<Selection*>(partial), iterations, stream);
     at::Tensor out;
@@ -383,7 +393,7 @@ at::Tensor launch(const at::Tensor& x, double prune, bool multi, bool use_void, 
     return out;
 }
 
-at::Tensor decode(const at::Tensor& x, double prune, bool multi, bool use_void, int64_t void_label,
+at::Tensor decode(const at::Tensor& x, double prune, bool multi, bool use_void, int64_t void_label, bool check_values,
                   const std::optional<at::Tensor>& counts) {
     TORCH_CHECK(x.is_cuda() && x.is_contiguous() && x.dim() == 3, "expected contiguous CUDA (B,C,D)");
     TORCH_CHECK(x.size(1) > 0 && x.size(2) > 0 && x.size(2) <= INT_MAX - TILE &&
@@ -405,14 +415,14 @@ at::Tensor decode(const at::Tensor& x, double prune, bool multi, bool use_void, 
         return multi ? at::empty({0, x.size(2)}, x.options().dtype(at::kLong))
                      : at::empty_like(x, x.options().dtype(at::kBool));
     if (x.scalar_type() == at::kFloat)
-        return launch<float>(x, prune, multi, use_void, void_label, iterations);
-    return launch<double>(x, prune, multi, use_void, void_label, iterations);
+        return launch<float>(x, prune, multi, use_void, void_label, check_values, iterations);
+    return launch<double>(x, prune, multi, use_void, void_label, check_values, iterations);
 }
 }  // namespace
 
 TORCH_LIBRARY(rankseg_dinkelbach, m) {
     m.def(
-        "decode(Tensor x, float prune, bool multi, bool use_void, int void_label, "
+        "decode(Tensor x, float prune, bool multi, bool use_void, int void_label, bool check_values, "
         "Tensor(a!)? counts=None) -> "
         "Tensor");
 }

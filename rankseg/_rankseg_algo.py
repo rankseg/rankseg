@@ -519,7 +519,8 @@ def rankseg_rma(
         if validated is not None:
             maximum, prepared = validated
         del validated
-    if maximum is None and check_values:
+    # The CUDA Dinkelbach path validates probabilities during its first reduction.
+    if maximum is None and check_values and not (dinkelbach and probs.is_cuda):
         bounds = _validate_probability_values(probs)
         maximum = bounds[1] if bounds is not None else None
     if not isinstance(metric, str):
@@ -573,7 +574,7 @@ def rankseg_rma(
         from ._dinkelbach import _decode_dinkelbach
 
         return _decode_dinkelbach(
-            probs, output_mode, pruning_prob, unassigned_policy, void_index, return_iterations
+            probs, output_mode, pruning_prob, unassigned_policy, void_index, return_iterations, check_values
         )
 
     def compute_opt_tau(

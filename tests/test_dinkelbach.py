@@ -1,5 +1,7 @@
 """Check the opt-in CUDA C++ path independently of Triton."""
 
+import math
+
 import pytest
 import torch
 
@@ -105,6 +107,22 @@ def test_graph_dynamic_candidate_count():
             p.uniform_() if value is None else p.fill_(value)
             graph.replay()
             assert torch.equal(mask, decode(p))
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32, torch.float64])
+@pytest.mark.parametrize("value", [-0.1, 1.1, torch.nan, torch.inf, -torch.inf])
+@requires_cuda
+def test_fused_validation(dtype, value):
+    p = torch.zeros(2, 3, 1025, device="cuda", dtype=dtype)
+    if not math.isfinite(value):
+        p[0, 0, 0] = -1  # A nonfinite value must take precedence across blocks.
+    p[-1, -1, -1] = value
+    message = "range" if math.isfinite(value) else "finite"
+    with pytest.raises(ValueError, match=message):
+        decode(p, pruning_prob=0.9)
+    p.zero_()
+    p[-1, -1, -1] = 1
+    assert torch.equal(decode(p), decode(p, check_values=False))
 
 
 @requires_cuda
