@@ -1,4 +1,4 @@
-"""Tri-state dispatch, exact threshold boundaries and unchanged objectives."""
+"""Screening dispatch, exact threshold boundaries and unchanged objectives."""
 
 import inspect
 from types import SimpleNamespace
@@ -287,3 +287,35 @@ def test_false_and_invalid_modes_never_consult_backend(monkeypatch, mode):
     else:
         with pytest.raises(TypeError, match="bool or 'auto'"):
             algo.rankseg_rma(p, safe_screening=mode, output_mode="multilabel")
+
+
+@pytest.mark.parametrize("entry", [algo.rankseg_rma, rankseg])
+def test_dinkelbach_requires_cuda(entry):
+    with pytest.raises(ValueError, match="CUDA tensor"):
+        entry(torch.rand(1, 2, 8), dinkelbach=True)
+
+
+@pytest.mark.parametrize("kwargs", [{"check_values": False}, {"return_iterations": True}])
+def test_dinkelbach_options_require_explicit_selection(kwargs):
+    with pytest.raises(ValueError, match="dinkelbach"):
+        algo.rankseg_rma(torch.rand(1, 2, 8), **kwargs)
+
+
+@pytest.mark.parametrize("value", [1, 0, "true", None])
+def test_dinkelbach_requires_bool(value):
+    with pytest.raises(TypeError, match="dinkelbach must be a bool"):
+        algo.rankseg_rma(torch.rand(1, 2, 8), dinkelbach=value)
+
+
+@pytest.mark.parametrize("screening", [True, "auto"])
+def test_dinkelbach_rejects_conflicting_screening(screening):
+    with pytest.raises(ValueError, match="safe_screening=False"):
+        algo.rankseg_rma(torch.rand(1, 2, 8), dinkelbach=True, safe_screening=screening)
+
+
+@pytest.mark.parametrize("screening", [False, True, "auto"])
+def test_dinkelbach_false_preserves_dispatch(screening):
+    p = torch.rand(1, 2, 8)
+    expected = algo.rankseg_rma(p, safe_screening=screening)
+    actual = algo.rankseg_rma(p, safe_screening=screening, dinkelbach=False)
+    assert torch.equal(actual, expected)

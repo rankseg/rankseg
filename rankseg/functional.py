@@ -52,7 +52,7 @@ def _validate_solver_compatibility(metric, output_mode, solver, num_class):
 
 def _validate_solver_params(solver, output_mode, solver_params):
     if solver == "rma":
-        allowed = {"safe_screening"}
+        allowed = {"safe_screening", "dinkelbach", "check_values"}
         if output_mode == "multiclass":
             allowed |= {"unassigned_policy", "void_index"}
     elif solver == "dep":
@@ -149,6 +149,9 @@ def rankseg(
         `unassigned_policy='void'` and `void_index` to preserve abstentions.
         A void index must fit in ``torch.int64`` and lie outside the valid
         class index range so it cannot be confused with a class prediction.
+        ``dinkelbach=True`` requires CUDA, Dice and ``smooth=0``.
+        Leave ``safe_screening=False`` when enabling Dinkelbach.
+        Only this mode accepts ``check_values=False`` for prevalidated inputs.
         ``safe_screening=True`` forces experimental screened sorting for
         RMA Dice with ``smooth=0``. ``'auto'`` screens CPU inputs and CUDA
         inputs with Triton and at least 1,280,000 probability values (B*C*D);

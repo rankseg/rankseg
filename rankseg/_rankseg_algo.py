@@ -375,7 +375,11 @@ def rankseg_rma(
     unassigned_policy: str = "max_score",
     void_index: int = 255,
     safe_screening: Union[bool, Literal["auto"]] = False,
-) -> torch.Tensor:
+    *,
+    dinkelbach: bool = False,
+    check_values: bool = True,
+    return_iterations: bool = False,
+) -> Union[torch.Tensor, tuple[torch.Tensor, torch.Tensor]]:
     r"""
     Produce the predicted segmentation by `rankdice` based on the estimated output probability.
 
@@ -456,6 +460,20 @@ def rankseg_rma(
         rules are unchanged, but binary and multiclass masks can differ.
         This can reduce sorting memory, but is not faster for every input.
 
+    dinkelbach : bool, default=False
+        Use a cooperative CUDA grid without sorting. Set safe_screening=False
+        when enabling this solver. It requires
+        CUDA cooperative launch support, Dice and zero smoothing. The first
+        call builds the optional extension. Warm up before CUDA graph capture.
+
+    check_values : bool, default=True
+        Only dinkelbach=True accepts False. Use it for known finite probabilities
+        in [0, 1] to avoid synchronizing the host for range validation.
+
+    return_iterations : bool, default=False
+        With dinkelbach=True, return (preds, counts). The CUDA int32 counts have
+        shape (batch_size, num_class). Initially resolved rows report zero.
+
     Returns
     -------
     preds : Tensor
@@ -477,6 +495,14 @@ def rankseg_rma(
 
     validate_probability_tensor(probs, check_values=False)
     batch_size, num_classes, *image_shape = probs.shape
+    if not isinstance(dinkelbach, bool):
+        raise TypeError("dinkelbach must be a bool")
+    if dinkelbach and safe_screening is not False:
+        raise ValueError("dinkelbach=True requires safe_screening=False")
+    if not isinstance(check_values, bool) or not isinstance(return_iterations, bool):
+        raise TypeError("check_values and return_iterations must be bools")
+    if not dinkelbach and (not check_values or return_iterations):
+        raise ValueError("check_values=False and return_iterations=True require dinkelbach=True")
     auto_screening = isinstance(safe_screening, str) and safe_screening == "auto"
     screened_dice = (
         (safe_screening is True or (auto_screening and probs.device.type in ("cpu", "cuda")))
@@ -493,7 +519,7 @@ def rankseg_rma(
         if validated is not None:
             maximum, prepared = validated
         del validated
-    if maximum is None:
+    if maximum is None and check_values:
         bounds = _validate_probability_values(probs)
         maximum = bounds[1] if bounds is not None else None
     if not isinstance(metric, str):
@@ -538,6 +564,17 @@ def rankseg_rma(
             raise ValueError("void_index must be representable as torch.int64")
         if 0 <= void_index < probs.shape[1]:
             raise ValueError("void_index must lie outside the valid class index range [0, num_class)")
+
+    if dinkelbach:
+        if metric != "dice" or smooth != 0:
+            raise ValueError("Dinkelbach requires metric='dice' and smooth=0")
+        if not probs.is_cuda:
+            raise ValueError("Dinkelbach requires a CUDA tensor")
+        from ._device_screening import _decode_dinkelbach
+
+        return _decode_dinkelbach(
+            probs, output_mode, pruning_prob, unassigned_policy, void_index, return_iterations
+        )
 
     def compute_opt_tau(
         metric: str,

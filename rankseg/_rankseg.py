@@ -86,6 +86,9 @@ class RankSEG(object):
         With 'max_score', all classes are reconsidered if pruning removes every
         class in a sample. A void index must fit in ``torch.int64`` and lie
         outside the valid class index range.
+        ``dinkelbach=True`` requires CUDA, Dice and ``smooth=0``.
+        Leave ``safe_screening=False`` when enabling Dinkelbach.
+        Only this mode accepts ``check_values=False`` for prevalidated inputs.
         ``safe_screening=True`` forces experimental screened sorting for
         RMA Dice with ``smooth=0``. ``'auto'`` screens CPU inputs and CUDA
         inputs with Triton and at least 1,280,000 probability values (B*C*D);
